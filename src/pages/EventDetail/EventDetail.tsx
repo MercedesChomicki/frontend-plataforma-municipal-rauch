@@ -5,10 +5,15 @@ import {
   EventsError,
   getEvent,
   getEventHistory,
+  getActingServices,
   cancelEvent,
   closeEvent,
 } from "../../services/eventsService";
-import type { EventRecord, EventAudit } from "../../services/eventsService";
+import type {
+  EventRecord,
+  EventAudit,
+  ActingService,
+} from "../../services/eventsService";
 import type { User } from "../../hooks/useAuth";
 import "./EventDetail.scss";
 import "./EventDetailUpdates.scss";
@@ -66,6 +71,7 @@ const historyFieldLabels: Record<string, string> = {
   origen: "Origen",
   observaciones: "Observaciones",
   motivo: "Motivo",
+  servicio_actuante_id: "Servicio actuante",
 };
 
 function historyFieldLabel(field: string): string {
@@ -76,7 +82,39 @@ function isHistoryObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function HistoryValue({ value }: { value: unknown }) {
+interface HistoryValueProps {
+  value: unknown;
+  field?: string;
+  services?: ActingService[];
+}
+
+function HistoryValue({ value, field, services = [] }: HistoryValueProps) {
+  if (field === "servicio_actuante_id") {
+    if (value === null || value === undefined || value === "") {
+      return (
+        <span className="history-change__empty">Sin servicio informado</span>
+      );
+    }
+
+    const service = services.find((item) => String(item.id) === String(value));
+
+    const serviceLabels: Record<string, string> = {
+      policia: "Policía",
+      bomberos: "Bomberos",
+      transito: "Tránsito",
+      same: "SAME",
+    };
+
+    return (
+      <span>
+        {service
+          ? (serviceLabels[service.nombre.toLowerCase()] ??
+            label(service.nombre))
+          : `Servicio ID ${String(value)} (nombre no disponible)`}
+      </span>
+    );
+  }
+
   if (value === null || value === undefined || value === "") {
     return <span className="history-change__empty">Sin información</span>;
   }
@@ -148,6 +186,33 @@ function HistoryContent({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expired, setExpired] = useState(false);
+  const [services, setServices] = useState<ActingService[]>([]);
+  const [servicesError, setServicesError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void getActingServices(accessToken, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setServices(result);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+
+        if (err instanceof EventsError && err.status === 401) {
+          setExpired(true);
+        }
+
+        setServicesError(
+          err instanceof EventsError && err.status === 401
+            ? err.message
+            : "No pudimos cargar los nombres de los servicios. Se muestran sus identificadores.",
+        );
+      });
+
+    return () => controller.abort();
+  }, [accessToken]);
+
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
@@ -178,6 +243,14 @@ function HistoryContent({
       aria-labelledby="event-history-heading"
     >
       <h2 id="event-history-heading">Historial de operaciones</h2>
+      {servicesError && (
+        <div className="event-detail__error" role="alert">
+          <p>{servicesError}</p>
+          <button type="button" onClick={expired ? onLogout : onRetry}>
+            {expired ? "Volver al login" : "Reintentar"}
+          </button>
+        </div>
+      )}
       {loading && <p role="status">Cargando historial…</p>}
       {error && (
         <div className="event-detail__error" role="alert">
@@ -224,20 +297,32 @@ function HistoryContent({
                                 <div>
                                   <dt>Antes</dt>
                                   <dd>
-                                    <HistoryValue value={value.from} />
+                                    <HistoryValue
+                                      value={value.from}
+                                      field={field}
+                                      services={services}
+                                    />
                                   </dd>
                                 </div>
 
                                 <div>
                                   <dt>Después</dt>
                                   <dd>
-                                    <HistoryValue value={value.to} />
+                                    <HistoryValue
+                                      value={value.to}
+                                      field={field}
+                                      services={services}
+                                    />
                                   </dd>
                                 </div>
                               </dl>
                             ) : (
                               <div className="history-change__value">
-                                <HistoryValue value={value} />
+                                <HistoryValue
+                                  value={value}
+                                  field={field}
+                                  services={services}
+                                />
                               </div>
                             )}
                           </section>
