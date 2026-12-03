@@ -335,3 +335,68 @@ export async function getEventHistory(
   if (!response.ok) throw requestError(response.status);
   return response.json();
 }
+
+export interface EventIntervention {
+  id: number;
+  evento_id: number;
+  servicio_actuante_id: number;
+  actor_usuario_id: number;
+  asignado_en: string | null;
+  arribo_en: string | null;
+  cerrado_en: string | null;
+  notas: string | null;
+  resultado: string | null;
+  extra: Record<string, unknown> | null;
+  fecha_creacion: string;
+}
+
+export async function getEventInterventions(
+  token: string,
+  eventId: number,
+  signal: AbortSignal,
+): Promise<EventIntervention[]> {
+  const response = await fetch(
+    `${API_URL}/eventos/${eventId}/intervenciones`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal,
+    },
+  );
+
+  if (!response.ok) throw requestError(response.status);
+
+  return response.json();
+}
+
+export interface CreateInterventionInput {
+  servicio_actuante_id: number;
+  asignado_en?: string;
+  arribo_en?: string;
+  cerrado_en?: string;
+  notas?: string;
+  resultado?: string;
+}
+
+export async function createEventIntervention(
+  token: string,
+  eventId: number,
+  input: CreateInterventionInput,
+): Promise<EventIntervention> {
+  const response = await fetch(
+    `${API_URL}/eventos/${eventId}/intervenciones`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+    },
+  );
+
+  if (!response.ok) throw requestError(response.status);
+
+  return response.json();
+}

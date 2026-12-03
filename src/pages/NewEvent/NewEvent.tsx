@@ -6,12 +6,14 @@ import {
   createEvent,
   EventsError,
   getEventTypes,
+  createEventIntervention,
 } from "../../services/eventsService";
 
 import type {
   CreateEventInput,
   EventRecord,
   EventType,
+  CreateInterventionInput,
 } from "../../services/eventsService";
 
 import LocationPicker from "../../components/maps/LocationPicker/LocationPicker";
@@ -57,6 +59,22 @@ const initialValues: FormValues = {
   serviceId: "",
   receivedBy: "",
   receivedRole: "",
+};
+
+interface InterventionValues {
+  assigned: string;
+  arrived: string;
+  finished: string;
+  notes: string;
+  result: string;
+}
+
+const initialIntervention: InterventionValues = {
+  assigned: "",
+  arrived: "",
+  finished: "",
+  notes: "",
+  result: "",
 };
 
 interface HistoricalValues {
@@ -107,6 +125,17 @@ export default function NewEvent({
   const [saving, setSaving] = useState(false);
   const [created, setCreated] = useState<EventRecord | null>(null);
   const [version, setVersion] = useState(0);
+
+  const [intervention, setIntervention] =
+    useState<InterventionValues>(initialIntervention);
+
+  const [interventionStatus, setInterventionStatus] = useState<
+    "none" | "saved" | "failed" | "uncertain"
+  >("none");
+
+  const [interventionError, setInterventionError] = useState<string | null>(
+    null,
+  );
 
   const submitting = useRef(false);
   const [numberingVersion, setNumberingVersion] = useState(0);
@@ -223,6 +252,14 @@ export default function NewEvent({
       [field]: value,
     }));
 
+    setError(null);
+  }
+
+  function updateIntervention(field: keyof InterventionValues, value: string) {
+    setIntervention((previous) => ({
+      ...previous,
+      [field]: value,
+    }));
     setError(null);
   }
 
@@ -427,12 +464,89 @@ export default function NewEvent({
       }
     }
 
+    let interventionInput: CreateInterventionInput | null = null;
+
+    const hasIntervention = Object.values(intervention).some(
+      (value) => value.trim() !== "",
+    );
+
+    if (hasIntervention) {
+      const serviceId = Number(values.serviceId);
+
+      if (!Number.isSafeInteger(serviceId) || serviceId <= 0) {
+        setError(
+          "Seleccioná el servicio actuante en Datos del evento para guardar la intervención.",
+        );
+        return;
+      }
+
+      const assigned = argentinaDate(intervention.assigned);
+      const arrived = argentinaDate(intervention.arrived);
+      const finished = argentinaDate(intervention.finished);
+
+      if (
+        (intervention.assigned && !assigned) ||
+        (intervention.arrived && !arrived) ||
+        (intervention.finished && !finished)
+      ) {
+        setError("Revisá las fechas y horas de la intervención.");
+        return;
+      }
+
+      if (
+        (assigned && arrived && Date.parse(arrived) < Date.parse(assigned)) ||
+        (arrived && finished && Date.parse(finished) < Date.parse(arrived)) ||
+        (assigned && finished && Date.parse(finished) < Date.parse(assigned))
+      ) {
+        setError(
+          "Los horarios de la intervención deben respetar el orden: asignación, arribo y finalización.",
+        );
+        return;
+      }
+
+      interventionInput = {
+        servicio_actuante_id: serviceId,
+        asignado_en: assigned ?? undefined,
+        arribo_en: arrived ?? undefined,
+        cerrado_en: finished ?? undefined,
+        notas: intervention.notes.trim() || undefined,
+        resultado: intervention.result.trim() || undefined,
+      };
+    }
+
     submitting.current = true;
     setSaving(true);
     setError(null);
 
     try {
       const result = await createEvent(accessToken, input);
+
+      if (interventionInput) {
+        try {
+          await createEventIntervention(
+            accessToken,
+            result.id,
+            interventionInput,
+          );
+
+          setInterventionStatus("saved");
+        } catch (err: unknown) {
+          const uncertain = !(err instanceof EventsError) || err.status >= 500;
+
+          setInterventionStatus(uncertain ? "uncertain" : "failed");
+
+          setInterventionError(
+            uncertain
+              ? "El evento fue creado, pero no pudimos confirmar el guardado de la intervención. Consultá sus intervenciones antes de volver a cargarla."
+              : `El evento fue creado, pero la intervención no se guardó. ${err.message}`,
+          );
+
+          if (err instanceof EventsError && err.status === 401) {
+            setSessionExpired(true);
+          }
+        }
+      }
+
       setCreated(result);
     } catch (err: unknown) {
       setSessionExpired(err instanceof EventsError && err.status === 401);
@@ -459,16 +573,63 @@ export default function NewEvent({
   }
 
   if (created) {
+    const pendingIntervention =
+      interventionStatus === "failed" || interventionStatus === "uncertain";
+
     return (
       <main className="new-event">
-        <section className="new-event__success" role="status">
+        <section className="new-event__success">
           <h1>Evento registrado</h1>
-          <p>
+
+          <p role="status">
             Se guardó el evento número <strong>{created.numero_evento}</strong>.
+            {interventionStatus === "saved" &&
+              " También se guardó su intervención."}
           </p>
-          <Link className="new-event__primary" to="/eventos">
-            Ver eventos
-          </Link>
+
+          {pendingIntervention && (
+            <div className="new-event__error" role="alert">
+              <p>{interventionError}</p>
+
+              <p>
+                No vuelvas a crear el evento. Estos son los datos ingresados
+                para que puedas copiarlos antes de ir al detalle.
+              </p>
+
+              <label>
+                Datos de la intervención pendiente
+                <textarea
+                  readOnly
+                  rows={9}
+                  value={[
+                    `Servicio: ${created.servicio_actuante || `ID ${values.serviceId}`}`,
+                    `Asignación: ${intervention.assigned.replace("T", " ") || "Sin información"}`,
+                    `Arribo: ${intervention.arrived.replace("T", " ") || "Sin información"}`,
+                    `Finalización: ${intervention.finished.replace("T", " ") || "Sin información"}`,
+                    `Notas: ${intervention.notes || "Sin información"}`,
+                    `Resultado: ${intervention.result || "Sin información"}`,
+                  ].join("\n")}
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="new-event__actions">
+            {sessionExpired ? (
+              <button type="button" onClick={onLogout}>
+                Volver al login
+              </button>
+            ) : (
+              <Link
+                className="new-event__primary"
+                to={`/eventos/${created.id}`}
+              >
+                Ver detalle del evento
+              </Link>
+            )}
+
+            <Link to="/eventos">Ver eventos</Link>
+          </div>
         </section>
       </main>
     );
@@ -940,6 +1101,87 @@ export default function NewEvent({
             </div>
           </fieldset>
         )}
+
+        <fieldset
+          disabled={
+            saving || sessionBlocked || !numberingReady || mustCheckList
+          }
+        >
+          <legend>Intervención del servicio actuante</legend>
+
+          <p>
+            Se utilizará el servicio seleccionado en Datos del evento. Todos los
+            campos son opcionales. Si dejás este bloque vacío, no se creará una
+            intervención. Los horarios se ingresan en horario argentino.
+          </p>
+
+          {!values.serviceId && (
+            <p>
+              Para guardar una intervención, seleccioná primero el servicio
+              actuante en Datos del evento.
+            </p>
+          )}
+
+          <div className="new-event__grid">
+            <label>
+              Fecha y hora de asignación
+              <input
+                type="datetime-local"
+                step="60"
+                value={intervention.assigned}
+                onChange={(event) =>
+                  updateIntervention("assigned", event.target.value)
+                }
+              />
+            </label>
+
+            <label>
+              Fecha y hora de arribo
+              <input
+                type="datetime-local"
+                step="60"
+                value={intervention.arrived}
+                onChange={(event) =>
+                  updateIntervention("arrived", event.target.value)
+                }
+              />
+            </label>
+
+            <label>
+              Fecha y hora de finalización
+              <input
+                type="datetime-local"
+                step="60"
+                value={intervention.finished}
+                onChange={(event) =>
+                  updateIntervention("finished", event.target.value)
+                }
+              />
+            </label>
+
+            <label className="new-event__wide">
+              Notas de la intervención
+              <textarea
+                rows={4}
+                value={intervention.notes}
+                onChange={(event) =>
+                  updateIntervention("notes", event.target.value)
+                }
+              />
+            </label>
+
+            <label className="new-event__wide">
+              Resultado
+              <textarea
+                rows={3}
+                value={intervention.result}
+                onChange={(event) =>
+                  updateIntervention("result", event.target.value)
+                }
+              />
+            </label>
+          </div>
+        </fieldset>
 
         {error && (
           <div className="new-event__error" role="alert">

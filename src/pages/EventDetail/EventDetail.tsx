@@ -15,6 +15,7 @@ import type {
   ActingService,
 } from "../../services/eventsService";
 import type { User } from "../../hooks/useAuth";
+import EventInterventions from "../../components/events/EventInterventions/EventInterventions";
 import "./EventDetail.scss";
 import "./EventDetailUpdates.scss";
 
@@ -858,6 +859,19 @@ function EventDetailContent({
                 )}
               </section>
             )}
+            <EventInterventions
+              key={JSON.stringify([event.id, accessToken, event.estado])}
+              accessToken={accessToken}
+              eventId={event.id}
+              canCreate={
+                canWrite &&
+                (event.estado === "abierto" || event.estado === "cerrado") &&
+                !saving &&
+                !needsReload &&
+                !sessionExpired
+              }
+              onLogout={onLogout}
+            />
             <History
               accessToken={accessToken}
               eventId={event.id}
