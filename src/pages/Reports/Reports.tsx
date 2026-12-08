@@ -5,7 +5,10 @@ import { Link } from "react-router-dom";
 import { EventsError, getEvents } from "../../services/eventsService";
 
 import type { EventRecord } from "../../services/eventsService";
-import { exportEventsCsv } from "../../utils/exportEventsCsv";
+import {
+  exportEventsCsv,
+  exportEventsExcel,
+} from "../../utils/exportEventsCsv";
 
 import "./Reports.scss";
 
@@ -198,7 +201,10 @@ function CountChart({ data }: { data: CountItem[] }) {
   return (
     <ul className="reports-page__bars">
       {data.map((item) => (
-        <li key={item.label}>
+        <li
+          key={item.label}
+          className={item.value === 0 ? "reports-page__zero-day" : undefined}
+        >
           <div className="reports-page__bar-heading">
             <span>{item.label}</span>
             <strong>{item.value}</strong>
@@ -218,6 +224,14 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [report, setReport] = useState<GeneratedReport | null>(null);
 
+  const [consultation, setConsultation] = useState<GeneratedReport | null>(
+    null,
+  );
+
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [isExporting, setIsExporting] = useState(false);
+  const exporting = useRef(false);
+
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -231,6 +245,27 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
 
   const [page, setPage] = useState(1);
 
+  const reportRef = useRef<HTMLElement | null>(null);
+
+  const [showEmptyDays, setShowEmptyDays] = useState(false);
+
+  useEffect(() => {
+    if (!report) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      const element = reportRef.current;
+      if (!element) return;
+
+      element.focus({ preventScroll: true });
+      element.scrollIntoView({
+        behavior: "instant",
+        block: "start",
+      });
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [report]);
+
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
@@ -242,6 +277,8 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
       setMessage(null);
       setSessionExpired(false);
       setReport(null);
+      setConsultation(null);
+      setSelected(new Set());
       setEvents([]);
 
       try {
@@ -283,6 +320,10 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
     setFilters((previous) => ({ ...previous, [field]: value }));
     setActionError(null);
     setMessage(null);
+    setConsultation(null);
+    setSelected(new Set());
+    setReport(null);
+    setPage(1);
   }
 
   function resetFilters() {
@@ -291,9 +332,58 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
     setFilters(initialFilters());
     setActionError(null);
     setMessage("Filtros restablecidos al mes actual.");
+    setConsultation(null);
+    setSelected(new Set());
+    setReport(null);
+    setPage(1);
   }
 
-  const reportEvents = report?.events ?? [];
+  const reportEvents = consultation?.events ?? [];
+
+  const selectedEvents = reportEvents.filter((event) => selected.has(event.id));
+
+  const allSelected =
+    reportEvents.length > 0 &&
+    reportEvents.every((event) => selected.has(event.id));
+
+  function toggleSelection(id: number) {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+    setReport(null);
+    setMessage(null);
+    setActionError(null);
+  }
+
+  function toggleAll() {
+    setSelected(
+      allSelected ? new Set() : new Set(reportEvents.map((event) => event.id)),
+    );
+
+    setReport(null);
+    setMessage(null);
+    setActionError(null);
+  }
+
+  function generateSelectedReport() {
+    if (!consultation || selectedEvents.length === 0) return;
+
+    const generated = buildReport(selectedEvents, consultation.filters);
+
+    setReport({
+      ...generated,
+      generatedAt: consultation.generatedAt,
+    });
+
+    setActionError(null);
+    setMessage(
+      `Informe generado con ${selectedEvents.length} evento(s) seleccionados.`,
+    );
+  }
 
   const pageCount = Math.max(1, Math.ceil(reportEvents.length / PAGE_SIZE));
 
@@ -363,6 +453,9 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
     setReport(null);
     setPage(1);
 
+    setConsultation(null);
+    setSelected(new Set());
+
     try {
       const freshEvents = await getEvents(accessToken, controller.signal);
 
@@ -374,12 +467,14 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
 
       setEvents(freshEvents);
 
-      setReport({
+      setConsultation({
         ...nextReport,
         generatedAt: consultedAt,
       });
 
-      setMessage("Reporte generado con los datos recién consultados.");
+      setMessage(
+        `Se encontraron ${nextReport.events.length} evento(s). Seleccioná cuáles incluir en el informe.`,
+      );
     } catch (err: unknown) {
       if (controller.signal.aborted) return;
 
@@ -401,19 +496,39 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
     }
   }
 
-  function download() {
-    if (!report || pendingChanges) return;
+  async function download(format: "csv" | "xlsx") {
+    if (
+      !report ||
+      pendingChanges ||
+      report.events.length === 0 ||
+      exporting.current ||
+      sessionExpired
+    ) {
+      return;
+    }
 
+    exporting.current = true;
+    setIsExporting(true);
     setActionError(null);
     setMessage(null);
 
     try {
-      exportEventsCsv(report.events);
-      setMessage("Se solicitó la descarga de los registros del reporte.");
+      if (format === "xlsx") {
+        await exportEventsExcel(report.events);
+      } else {
+        exportEventsCsv(report.events);
+      }
+
+      setMessage(
+        `Se solicitó la descarga de ${report.events.length} evento(s) en ${format === "xlsx" ? "Excel" : "CSV"}.`,
+      );
     } catch (err: unknown) {
       setActionError(
         err instanceof Error ? err.message : "No pudimos generar la descarga.",
       );
+    } finally {
+      exporting.current = false;
+      setIsExporting(false);
     }
   }
 
@@ -458,7 +573,11 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
         <form className="reports-page__screen-only" onSubmit={generate}>
           <fieldset
             disabled={
-              isLoading || isGenerating || Boolean(loadError) || sessionExpired
+              isLoading ||
+              isGenerating ||
+              Boolean(loadError) ||
+              sessionExpired ||
+              isExporting
             }
           >
             <legend>Criterios del reporte</legend>
@@ -537,7 +656,7 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
                 </button>
 
                 <button type="submit" className="reports-page__primary">
-                  {isGenerating ? "Generando reporte…" : "Generar reporte"}
+                  {isGenerating ? "Consultando…" : "Consultar eventos"}
                 </button>
               </div>
             </div>
@@ -546,7 +665,7 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
 
         {isGenerating && (
           <p className="reports-page__screen-only" role="status">
-            Consultando los datos y generando el reporte…
+            Consultando eventos…
           </p>
         )}
 
@@ -579,12 +698,184 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
           !isGenerating &&
           !loadError &&
           !actionError &&
-          !report && <p>Elegí los criterios y presioná Generar reporte.</p>}
+          !consultation && (
+            <p>Elegí los criterios y presioná Consultar eventos.</p>
+          )}
+        {consultation && (
+          <article className="reports-page__card reports-page__screen-only">
+            <h2 id="report-events-heading">
+              Eventos encontrados ({reportEvents.length})
+            </h2>
+
+            <p>
+              Seleccioná los eventos que querés incluir. La selección se
+              conserva al cambiar de página y se limpia al modificar los filtros
+              o consultar nuevamente.
+            </p>
+
+            <div className="reports-page__selection-actions">
+              <button
+                type="button"
+                onClick={toggleAll}
+                disabled={reportEvents.length === 0 || isExporting}
+              >
+                {allSelected
+                  ? "Quitar selección"
+                  : "Seleccionar todos los resultados"}
+              </button>
+
+              <span role="status">
+                Seleccionados: {selectedEvents.length} de {reportEvents.length}
+              </span>
+
+              <button
+                type="button"
+                className="reports-page__primary"
+                onClick={generateSelectedReport}
+                disabled={selectedEvents.length === 0 || isExporting}
+              >
+                Generar informe con seleccionados
+              </button>
+            </div>
+
+            <div
+              className="reports-page__table"
+              role="region"
+              aria-labelledby="report-events-heading"
+              tabIndex={0}
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Selección</th>
+                    <th scope="col">Número</th>
+                    <th scope="col">Tipo</th>
+                    <th scope="col">Fecha y hora de ocurrencia</th>
+                    <th scope="col">Servicio</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {visibleEvents.length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>
+                        No hay eventos para los criterios del informe.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleEvents.map((event) => {
+                      const occurrence = event.fecha_ocurrencia
+                        ? new Date(event.fecha_ocurrencia)
+                        : null;
+
+                      const validOccurrence =
+                        occurrence !== null &&
+                        !Number.isNaN(occurrence.getTime());
+
+                      return (
+                        <tr key={event.id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={selected.has(event.id)}
+                              disabled={isExporting}
+                              onChange={() => toggleSelection(event.id)}
+                              aria-label={`Incluir evento ${event.numero_evento} en el informe`}
+                            />
+                          </td>
+                          <td>{event.numero_evento}</td>
+
+                          <td>{label(event.tipo_evento)}</td>
+
+                          <td>
+                            {validOccurrence ? (
+                              <time
+                                dateTime={event.fecha_ocurrencia ?? undefined}
+                              >
+                                {timestampFormatter.format(occurrence)}
+                              </time>
+                            ) : (
+                              "Sin fecha válida"
+                            )}
+                          </td>
+
+                          <td>
+                            {event.servicio_actuante
+                              ? label(event.servicio_actuante)
+                              : "Sin servicio informado"}
+                          </td>
+
+                          <td>{label(event.estado)}</td>
+
+                          <td>
+                            <Link
+                              to={`/eventos/${event.id}`}
+                              className="reports-page__detail-link"
+                              aria-label={`Ver detalle del evento ${event.numero_evento}`}
+                            >
+                              Ver detalle ↗
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {reportEvents.length > 0 && (
+              <nav
+                className="reports-page__pagination"
+                aria-label="Paginación de eventos del reporte"
+              >
+                <span role="status">
+                  Mostrando {firstVisible}–{lastVisible} de{" "}
+                  {reportEvents.length}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={currentPage === 1}
+                  onClick={() => setPage(currentPage - 1)}
+                >
+                  Anterior
+                </button>
+
+                <span>
+                  Página {currentPage} de {pageCount}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={currentPage === pageCount}
+                  onClick={() => setPage(currentPage + 1)}
+                >
+                  Siguiente
+                </button>
+              </nav>
+            )}
+          </article>
+        )}
 
         {report && (
-          <section aria-labelledby="report-title">
+          <section
+            ref={reportRef}
+            className="reports-page__generated"
+            aria-labelledby="report-title"
+            tabIndex={-1}
+          >
             <div className="reports-page__card">
               <h2 id="report-title">Informe de eventos de COM</h2>
+
+              <p>
+                Este informe incluye únicamente los{" "}
+                <strong>{report.events.length} eventos seleccionados</strong>.
+                Los indicadores, gráficos y descargas corresponden a ese
+                conjunto.
+              </p>
 
               <p>
                 <strong>Ocurrencia:</strong> {displayDay(report.filters.from)}{" "}
@@ -628,16 +919,26 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
               <div className="reports-page__actions reports-page__screen-only">
                 <button
                   type="button"
-                  onClick={download}
-                  disabled={pendingChanges || report.events.length === 0}
+                  onClick={() => void download("xlsx")}
+                  disabled={pendingChanges || isExporting || sessionExpired}
                 >
-                  Descargar registros CSV ({report.events.length})
+                  {isExporting
+                    ? "Preparando descarga…"
+                    : `Descargar Excel (${report.events.length})`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void download("csv")}
+                  disabled={pendingChanges || isExporting || sessionExpired}
+                >
+                  Descargar CSV ({report.events.length})
                 </button>
 
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  disabled={pendingChanges}
+                  disabled={pendingChanges || isExporting || sessionExpired}
                 >
                   Imprimir / Guardar PDF
                 </button>
@@ -684,9 +985,19 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
             <article className="reports-page__card">
               <h2>Evolución diaria</h2>
 
+              <label className="reports-page__daily-toggle reports-page__screen-only">
+                <input
+                  type="checkbox"
+                  checked={showEmptyDays}
+                  onChange={(event) => setShowEmptyDays(event.target.checked)}
+                />
+                Mostrar días sin eventos
+              </label>
+
               <p>
-                Cantidad de eventos por día de ocurrencia, incluyendo los días
-                sin eventos.
+                {showEmptyDays
+                  ? "Cantidad de eventos por día de ocurrencia, incluyendo los días sin eventos."
+                  : "Cantidad de eventos por día de ocurrencia. Se muestran únicamente los días con eventos del conjunto seleccionado."}
               </p>
 
               <div
@@ -695,130 +1006,14 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
                 aria-label="Evolución diaria del período"
                 tabIndex={0}
               >
-                <CountChart data={report.daily} />
+                <CountChart
+                  data={
+                    showEmptyDays
+                      ? report.daily
+                      : report.daily.filter((item) => item.value > 0)
+                  }
+                />
               </div>
-            </article>
-
-            <article className="reports-page__card reports-page__screen-only">
-              <h2 id="report-events-heading">
-                Eventos incluidos ({report.events.length})
-              </h2>
-
-              <p>
-                Estos registros corresponden a los criterios del informe
-                generado. El CSV incluye todos los resultados,
-                independientemente de la página visible.
-              </p>
-
-              <div
-                className="reports-page__table"
-                role="region"
-                aria-labelledby="report-events-heading"
-                tabIndex={0}
-              >
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Número</th>
-                      <th scope="col">Tipo</th>
-                      <th scope="col">Fecha y hora de ocurrencia</th>
-                      <th scope="col">Servicio</th>
-                      <th scope="col">Estado</th>
-                      <th scope="col">Acciones</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {visibleEvents.length === 0 ? (
-                      <tr>
-                        <td colSpan={6}>
-                          No hay eventos para los criterios del informe.
-                        </td>
-                      </tr>
-                    ) : (
-                      visibleEvents.map((event) => {
-                        const occurrence = event.fecha_ocurrencia
-                          ? new Date(event.fecha_ocurrencia)
-                          : null;
-
-                        const validOccurrence =
-                          occurrence !== null &&
-                          !Number.isNaN(occurrence.getTime());
-
-                        return (
-                          <tr key={event.id}>
-                            <td>{event.numero_evento}</td>
-
-                            <td>{label(event.tipo_evento)}</td>
-
-                            <td>
-                              {validOccurrence ? (
-                                <time
-                                  dateTime={event.fecha_ocurrencia ?? undefined}
-                                >
-                                  {timestampFormatter.format(occurrence)}
-                                </time>
-                              ) : (
-                                "Sin fecha válida"
-                              )}
-                            </td>
-
-                            <td>
-                              {event.servicio_actuante
-                                ? label(event.servicio_actuante)
-                                : "Sin servicio informado"}
-                            </td>
-
-                            <td>{label(event.estado)}</td>
-
-                            <td>
-                              <Link
-                                to={`/eventos/${event.id}`}
-                                className="reports-page__detail-link"
-                                aria-label={`Ver detalle del evento ${event.numero_evento}`}
-                              >
-                                Ver detalle ↗
-                              </Link>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {reportEvents.length > 0 && (
-                <nav
-                  className="reports-page__pagination"
-                  aria-label="Paginación de eventos del reporte"
-                >
-                  <span role="status">
-                    Mostrando {firstVisible}–{lastVisible} de{" "}
-                    {reportEvents.length}
-                  </span>
-
-                  <button
-                    type="button"
-                    disabled={currentPage === 1}
-                    onClick={() => setPage(currentPage - 1)}
-                  >
-                    Anterior
-                  </button>
-
-                  <span>
-                    Página {currentPage} de {pageCount}
-                  </span>
-
-                  <button
-                    type="button"
-                    disabled={currentPage === pageCount}
-                    onClick={() => setPage(currentPage + 1)}
-                  >
-                    Siguiente
-                  </button>
-                </nav>
-              )}
             </article>
           </section>
         )}
