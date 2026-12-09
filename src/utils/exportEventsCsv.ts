@@ -69,42 +69,123 @@ function fileTimestamp(): string {
   );
 }
 
-export function exportEventsCsv(events: EventRecord[]): void {
+export type EventExportColumn =
+  | "number"
+  | "area"
+  | "type"
+  | "description"
+  | "address"
+  | "date"
+  | "time"
+  | "shift"
+  | "service"
+  | "status";
+
+interface ExportColumnDefinition {
+  id: EventExportColumn;
+  label: string;
+  width: number;
+  getValue: (event: EventRecord) => string | number;
+}
+
+export const EVENT_EXPORT_COLUMNS: readonly ExportColumnDefinition[] = [
+  {
+    id: "number",
+    label: "Número de evento",
+    width: 20,
+    getValue: (event) => event.numero_evento,
+  },
+  {
+    id: "area",
+    label: "Área",
+    width: 24,
+    getValue: (event) =>
+      event.area === "videoseguridad"
+        ? "Centro de Monitoreo"
+        : label(event.area),
+  },
+  {
+    id: "type",
+    label: "Tipo",
+    width: 26,
+    getValue: (event) => label(event.tipo_evento),
+  },
+  {
+    id: "description",
+    label: "Descripción",
+    width: 50,
+    getValue: (event) => event.descripcion ?? "",
+  },
+  {
+    id: "address",
+    label: "Dirección",
+    width: 35,
+    getValue: (event) => event.direccion ?? "",
+  },
+  {
+    id: "date",
+    label: "Fecha de ocurrencia",
+    width: 24,
+    getValue: (event) => dateParts(event.fecha_ocurrencia)[0],
+  },
+  {
+    id: "time",
+    label: "Hora de ocurrencia (Argentina)",
+    width: 30,
+    getValue: (event) => dateParts(event.fecha_ocurrencia)[1],
+  },
+  {
+    id: "shift",
+    label: "Turno",
+    width: 18,
+    getValue: (event) => label(event.turno),
+  },
+  {
+    id: "service",
+    label: "Servicio actuante",
+    width: 24,
+    getValue: (event) => label(event.servicio_actuante),
+  },
+  {
+    id: "status",
+    label: "Estado",
+    width: 18,
+    getValue: (event) => label(event.estado),
+  },
+];
+
+function resolveColumns(
+  selectedColumns?: readonly EventExportColumn[],
+): readonly ExportColumnDefinition[] {
+  const columns =
+    selectedColumns === undefined
+      ? EVENT_EXPORT_COLUMNS
+      : EVENT_EXPORT_COLUMNS.filter((column) =>
+          selectedColumns.includes(column.id),
+        );
+
+  if (columns.length === 0) {
+    throw new Error("Seleccioná al menos una columna para exportar.");
+  }
+
+  return columns;
+}
+
+export function exportEventsCsv(
+  events: EventRecord[],
+  selectedColumns?: readonly EventExportColumn[],
+): void {
   if (events.length === 0) {
     throw new Error("Seleccioná al menos un evento para exportar.");
   }
 
-  const headers = [
-    "Número de evento",
-    "Área",
-    "Tipo",
-    "Descripción",
-    "Dirección",
-    "Fecha de ocurrencia",
-    "Hora de ocurrencia (Argentina)",
-    "Turno",
-    "Servicio actuante",
-    "Estado",
-  ];
+  const columns = resolveColumns(selectedColumns);
 
-  const rows = events.map((event) => {
-    const [date, time] = dateParts(event.fecha_ocurrencia);
+  const headers = columns.map((column) => column.label);
 
-    return [
-      event.numero_evento,
-      event.area === "videoseguridad"
-        ? "Centro de Monitoreo"
-        : label(event.area),
-      label(event.tipo_evento),
-      event.descripcion,
-      event.direccion,
-      date,
-      time,
-      label(event.turno),
-      label(event.servicio_actuante),
-      label(event.estado),
-    ];
-  });
+  const rows = events.map((event) =>
+    columns.map((column) => column.getValue(event)),
+  );
 
   const csv = [headers, ...rows]
     .map((row) => row.map(csvCell).join(";"))
@@ -132,10 +213,15 @@ export function exportEventsCsv(events: EventRecord[]): void {
   }
 }
 
-export async function exportEventsExcel(events: EventRecord[]): Promise<void> {
+export async function exportEventsExcel(
+  events: EventRecord[],
+  selectedColumns?: readonly EventExportColumn[],
+): Promise<void> {
   if (events.length === 0) {
     throw new Error("Seleccioná al menos un evento para exportar.");
   }
+
+  const columns = resolveColumns(selectedColumns);
 
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
@@ -145,43 +231,20 @@ export async function exportEventsExcel(events: EventRecord[]): Promise<void> {
 
   const sheet = workbook.addWorksheet("Eventos COM");
 
-  sheet.columns = [
-    { header: "Número de evento", key: "number", width: 20 },
-    { header: "Área", key: "area", width: 24 },
-    { header: "Tipo", key: "type", width: 26 },
-    { header: "Descripción", key: "description", width: 50 },
-    { header: "Dirección", key: "address", width: 35 },
-    { header: "Fecha de ocurrencia", key: "date", width: 24 },
-    { header: "Hora (Argentina)", key: "time", width: 20 },
-    { header: "Turno", key: "shift", width: 18 },
-    { header: "Servicio actuante", key: "service", width: 24 },
-    { header: "Estado", key: "status", width: 18 },
-  ];
+  sheet.columns = columns.map((column) => ({
+    header: column.label,
+    key: column.id,
+    width: column.width,
+  }));
 
   for (const event of events) {
-    const [date, time] = dateParts(event.fecha_ocurrencia);
-
-    sheet.addRow({
-      number: event.numero_evento,
-      area:
-        event.area === "videoseguridad"
-          ? "Centro de Monitoreo"
-          : label(event.area),
-      type: label(event.tipo_evento),
-      description: event.descripcion ?? "",
-      address: event.direccion ?? "",
-      date,
-      time,
-      shift: label(event.turno),
-      service: label(event.servicio_actuante),
-      status: label(event.estado),
-    });
+    sheet.addRow(columns.map((column) => column.getValue(event)));
   }
 
   sheet.views = [{ state: "frozen", ySplit: 1 }];
   sheet.autoFilter = {
     from: { row: 1, column: 1 },
-    to: { row: events.length + 1, column: 10 },
+    to: { row: events.length + 1, column: columns.length },
   };
 
   sheet.getRow(1).font = {

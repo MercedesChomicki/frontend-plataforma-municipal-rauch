@@ -6,9 +6,12 @@ import { EventsError, getEvents } from "../../services/eventsService";
 
 import type { EventRecord } from "../../services/eventsService";
 import {
+  EVENT_EXPORT_COLUMNS,
   exportEventsCsv,
   exportEventsExcel,
 } from "../../utils/exportEventsCsv";
+
+import type { EventExportColumn } from "../../utils/exportEventsCsv";
 
 import "./Reports.scss";
 
@@ -255,6 +258,10 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
   const reportRef = useRef<HTMLElement | null>(null);
 
   const [showEmptyDays, setShowEmptyDays] = useState(false);
+
+  const [exportColumns, setExportColumns] = useState<EventExportColumn[]>(() =>
+    EVENT_EXPORT_COLUMNS.map((column) => column.id),
+  );
 
   useEffect(() => {
     if (!report) return;
@@ -503,8 +510,24 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
     }
   }
 
+  function toggleExportColumn(id: EventExportColumn) {
+    if (exporting.current) return;
+
+    setExportColumns((previous) => {
+      if (previous.includes(id)) {
+        return previous.filter((column) => column !== id);
+      }
+
+      return [...previous, id];
+    });
+
+    setActionError(null);
+    setMessage(null);
+  }
+
   async function download(format: "csv" | "xlsx") {
     if (
+      exportColumns.length === 0 ||
       !report ||
       pendingChanges ||
       report.events.length === 0 ||
@@ -521,9 +544,9 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
 
     try {
       if (format === "xlsx") {
-        await exportEventsExcel(report.events);
+        await exportEventsExcel(report.events, exportColumns);
       } else {
-        exportEventsCsv(report.events);
+        exportEventsCsv(report.events, exportColumns);
       }
 
       setMessage(
@@ -941,11 +964,60 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
                 </p>
               )}
 
+              <fieldset
+                className="reports-page__export-options reports-page__screen-only"
+                disabled={isExporting || sessionExpired}
+              >
+                <legend>Columnas para Excel y CSV</legend>
+
+                <p>
+                  Elegí qué información incluir en las descargas. Esta selección
+                  no modifica los gráficos ni el PDF.
+                </p>
+
+                <div className="reports-page__export-columns">
+                  {EVENT_EXPORT_COLUMNS.map((column) => (
+                    <label key={column.id}>
+                      <input
+                        type="checkbox"
+                        checked={exportColumns.includes(column.id)}
+                        onChange={() => toggleExportColumn(column.id)}
+                      />
+                      {column.label}
+                    </label>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportColumns(
+                      EVENT_EXPORT_COLUMNS.map((column) => column.id),
+                    );
+                    setActionError(null);
+                    setMessage(null);
+                  }}
+                >
+                  Seleccionar todas las columnas
+                </button>
+
+                {exportColumns.length === 0 && (
+                  <p role="status">
+                    Seleccioná al menos una columna para habilitar Excel y CSV.
+                  </p>
+                )}
+              </fieldset>
+
               <div className="reports-page__actions reports-page__screen-only">
                 <button
                   type="button"
                   onClick={() => void download("xlsx")}
-                  disabled={pendingChanges || isExporting || sessionExpired}
+                  disabled={
+                    pendingChanges ||
+                    isExporting ||
+                    sessionExpired ||
+                    exportColumns.length === 0
+                  }
                 >
                   {isExporting
                     ? "Preparando descarga…"
@@ -955,7 +1027,12 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
                 <button
                   type="button"
                   onClick={() => void download("csv")}
-                  disabled={pendingChanges || isExporting || sessionExpired}
+                  disabled={
+                    pendingChanges ||
+                    isExporting ||
+                    sessionExpired ||
+                    exportColumns.length === 0
+                  }
                 >
                   Descargar CSV ({report.events.length})
                 </button>
