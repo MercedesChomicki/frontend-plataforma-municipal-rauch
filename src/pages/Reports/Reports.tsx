@@ -23,6 +23,7 @@ interface Filters {
   type: string;
   service: string;
   status: string;
+  shift: string;
 }
 
 interface CountItem {
@@ -54,8 +55,12 @@ const calendarFormatter = new Intl.DateTimeFormat("en-US", {
 
 const timestampFormatter = new Intl.DateTimeFormat("es-AR", {
   timeZone: TIME_ZONE,
-  dateStyle: "short",
-  timeStyle: "short",
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
 });
 
 function dayKey(value: string | Date): string | null {
@@ -89,6 +94,7 @@ function initialFilters(): Filters {
     type: "",
     service: "",
     status: "",
+    shift: "",
   };
 }
 
@@ -139,7 +145,8 @@ function buildReport(events: EventRecord[], filters: Filters): GeneratedReport {
       return (
         (!filters.type || event.tipo_evento === filters.type) &&
         (!filters.service || event.servicio_actuante === filters.service) &&
-        (!filters.status || event.estado === filters.status)
+        (!filters.status || event.estado === filters.status) &&
+        (!filters.shift || event.turno === filters.shift)
       );
     })
     .sort(
@@ -650,6 +657,21 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
                 </select>
               </label>
 
+              <label>
+                Turno
+                <select
+                  value={filters.shift}
+                  onChange={(event) =>
+                    changeFilter("shift", event.target.value)
+                  }
+                >
+                  <option value="">Todos</option>
+                  <option value="matutino">Matutino</option>
+                  <option value="vespertino">Vespertino</option>
+                  <option value="nocturno">Nocturno</option>
+                </select>
+              </label>
+
               <div className="reports-page__filter-actions">
                 <button type="button" onClick={resetFilters}>
                   Restablecer filtros
@@ -893,6 +915,9 @@ export default function Reports({ accessToken, onLogout }: ReportsProps) {
                 {" · "}
                 <strong>Estado:</strong>{" "}
                 {report.filters.status ? label(report.filters.status) : "Todos"}
+                {" · "}
+                <strong>Turno:</strong>{" "}
+                {report.filters.shift ? label(report.filters.shift) : "Todos"}
               </p>
 
               <p>
